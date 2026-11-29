@@ -5360,6 +5360,33 @@ JSON 數字欄位必須嚴格對應 summary/step4 的方向。
                         (f"{_prev_note}＋" if _prev_note else '') + '缺球隊進階數據（信心上限 7.0）'
                     )
 
+                # 🆕 [2026-11-29 P1] 五五波場次降級：最終勝率差距 < 0.15 → 信心上限 7.0＋標示
+                # 實證（11 月 196 場已結算）：預測方勝率 0.50–0.60 桶（n=79）實際命中僅 52%，
+                #   即該區間本質為擲銅板；近期低谷（11/16–26、61%）正集中於此區。
+                # 設計約束：
+                #   1) 置於所有信心調整之後（含籃球下限/NBA 實力差距校準/缺進階上限），
+                #      確保不被後續任何修正抬回。
+                #   2) 只下修、不上修；不動機率／比分／方向。
+                #   3) 推播門檻 8.0 不動（用戶紅線）→ 五五波場天然不觸發推播。
+                #   4) 既有 prob_diff<0.10 → cap 5 規則更嚴格，仍優先生效；五五波註記兩區間一致加上。
+                try:
+                    _cf_gap = round(abs(
+                        float(result.get("home_win_probability", 0.0))
+                        - float(result.get("away_win_probability", 0.0))
+                    ), 4)
+                    if _cf_gap < 0.15:
+                        _cfc = float(result.get("confidence") or 0.0)
+                        if _cfc > 7.0:
+                            result["confidence"] = 7.0
+                            print(f"  ⚖️ 五五波降級: 勝率差距僅 {_cf_gap:.3f} → 信心 {_cfc:.1f} → 上限 7.0")
+                        _cf_note = "\n\n⚖️ 五五波賽事：雙方實力接近、結果高度不確定，信心評分已下調，僅供參考。"
+                        _cf_s = (result.get('summary') or '').rstrip()
+                        if '五五波賽事' not in _cf_s:
+                            result['summary'] = _cf_s + _cf_note
+                        result['is_coin_flip'] = True
+                except (TypeError, ValueError):
+                    pass
+
                 return result
         
         # Fallback: 若 AI 輸出異常，使用數據計算的替代方案
