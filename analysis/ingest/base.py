@@ -138,6 +138,17 @@ class BaseIngester(ABC):
                     LOGGER.warning(
                         f"[{self.league_code}] {target} 嘗試 #{attempt} 失敗: {e}"
                     )
+                    # 🆕 [2026-12-05] 403（IP 封鎖）→ 立即熔斷本聯盟本輪
+                    # 實證 2026-12-05：ESPN 對 Railway 出口 IP 回 403 時，
+                    #   「3 次重試 × 多日期」產生 30+ 次無效請求，只會加深封鎖；
+                    #   IP 封鎖不會在數秒內解除，重試無意義。立即中止，
+                    #   由 Mac 備援 watchdog 接管（ESPN 未封本機）。
+                    if '403' in str(e):
+                        LOGGER.error(
+                            f"[{self.league_code}] {target} 回 403（來源封鎖本機 IP）→ "
+                            f"本輪熔斷，略過本聯盟其餘日期"
+                        )
+                        return False
                     if attempt < 3:
                         time.sleep(delay)
                         delay *= 2
@@ -200,6 +211,13 @@ class BaseIngester(ABC):
                 LOGGER.warning(
                     f"[{self.league_code}] {target_date} 補抓 #{attempt} 失敗: {e}"
                 )
+                # 🆕 [2026-12-05] 403（IP 封鎖）→ 立即熔斷，不再重試
+                if '403' in str(e):
+                    LOGGER.error(
+                        f"[{self.league_code}] {target_date} 回 403（來源封鎖本機 IP）→ "
+                        f"本輪補抓熔斷"
+                    )
+                    return False
                 if attempt < 3:
                     time.sleep(delay)
                     delay *= 2

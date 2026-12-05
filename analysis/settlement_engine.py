@@ -28,8 +28,58 @@ class SettlementEngine:
                 self.conn = psycopg2.connect(**DB_CONFIG)
             self.cur = self.conn.cursor(cursor_factory=RealDictCursor)
 
+    def _refresh_stalled_nba(self):
+        """找出「已過開賽時間但 status 未翻轉為 final」的 NBA 場次 → 立即向 ESPN 補抓。
+        僅處理 NBA（唯一走 ESPN 的聯盟）。失敗即熔斷，不影響既有結算。"""
+        from ingest.nba import NBAIngester
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        # DB match_date = 美東日期；美東 D 日場次於台北 D+1 上午全部結束
+        # → 「台北今天 - 2」以前的美東日期若仍未 final，即卡住
+        cutoff = (datetime.now(ZoneInfo("Asia/Taipei")).date() - timedelta(days=2))
+        self.cur.execute(
+            """SELECT DISTINCT g.match_date::text AS d, COUNT(*) AS n
+               FROM predictx.games g
+               JOIN predictx.teams th ON g.home_team_id = th.team_id
+               WHERE th.league = 'NBA'
+                 AND LOWER(g.status) NOT IN ('final', 'postponed', 'cancelled')
+                 AND g.match_date < %s
+               GROUP BY 1 ORDER BY 1""",
+            (cutoff.isoformat(),),
+        )
+        stale = self.cur.fetchall()
+        if not stale:
+            return
+        dates = [r['d'] for r in stale]
+        print(f"  🔄 發現卡住 NBA 場次（日期 {dates}，共 {sum(r['n'] for r in stale)} 場）→ 嘗試自 ESPN 補抓")
+        for d in dates:
+            ing = NBAIngester()
+            try:
+                games = ing.fetch_games(d)
+                if games:
+                    ok = ing.upload(games)
+                    print(f"  🔄 {d}: 補抓 {len(games)} 場，上傳={'OK' if ok else 'FAIL'}")
+                    if not ok:
+                        break  # 上傳失敗 → 後續日期不再嘗試
+            except Exception as e:
+                if '403' in str(e):
+                    print(f"  🔴 {d} 補抓 403（IP 封鎖）→ 熔斷，交給 Mac 備援")
+                else:
+                    print(f"  ⚠ {d} 補抓失敗: {e}")
+                break
+
     def settle_games(self, re_settle_all=False):
         """結算已結束賽事，比對 AI 預測與實際結果"""
+        if not re_settle_all:
+            # 🆕 [2026-12-05] 卡住的 NBA 場次：結算前先嘗試補抓
+            # 實證：All-Ingest 對 ESPN 403（Railway IP 被封）→ LIVE/SCHEDULED 凍結，
+            #   status 從未變成 final → 結算永遠跳過。先補抓一次；
+            #   來源失敗（403）立即熔斷，不阻塞既有結算。
+            try:
+                self._refresh_stalled_nba()
+            except Exception as e:
+                print(f"  ⚠ 卡住場次補抓失敗（不阻塞結算）: {e}")
+
         if re_settle_all:
             print("Re-settling ALL games...")
             query = """

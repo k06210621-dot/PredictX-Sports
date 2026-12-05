@@ -75,11 +75,23 @@ def main():
     )
     args = parser.parse_args()
 
+    # 🆕 [2026-12-05] 停用聯盟（休賽季不再打來源，降低來源封鎖機率）
+    #   用法：Railway 環境變數 DISABLED_LEAGUES="WNBA"（逗號分隔多個）
+    #   實證動機：WNBA 賽季 5–10 月；休賽季每日對 ESPN 發請求，徒增 IP 封鎖風險。
     selected = [s.strip().upper() for s in args.leagues.split(",") if s.strip()]
+    _disabled = {s.strip().upper() for s in os.getenv('DISABLED_LEAGUES', '').split(',') if s.strip()}
+    _skipped = [s for s in selected if s in _disabled]
+    if _skipped:
+        LOGGER.info(f"⏭ 依 DISABLED_LEAGUES 略過聯盟: {_skipped}")
+    selected = [s for s in selected if s not in _disabled]
+
     for code in selected:
         if code not in LEAGUE_REGISTRY:
             LOGGER.error(f"❌ 不支援聯盟: {code}（可用: {','.join(LEAGUE_REGISTRY.keys())})")
             return 1
+    if not selected:
+        LOGGER.info("沒有待跑聯盟（全部停用）")
+        return 0
 
     LOGGER.info("=" * 60)
     LOGGER.info(f"=== 五大賽事 Ingestion Pipeline START === {datetime.now().isoformat()}")
