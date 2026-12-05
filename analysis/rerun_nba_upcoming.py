@@ -21,7 +21,14 @@ import os, sys, json, datetime
 sys.path.insert(0, "/Users/jero/PredictX Sports/analysis")
 os.chdir("/Users/jero/PredictX Sports/analysis")
 
-url = open('/tmp/dburl.env').read().strip()
+# DB URL：優先用持久路徑（/tmp 會被系統定期清除），再退回舊的 /tmp/dburl.env
+_durable_db = os.path.expanduser('~/.hermes/.predictx_db_url')
+if os.path.exists(_durable_db):
+    url = open(_durable_db).read().strip()
+elif os.path.exists('/tmp/dburl.env'):
+    url = open('/tmp/dburl.env').read().strip()
+else:
+    raise SystemExit("找不到 DB URL（~/.hermes/.predictx_db_url 或 /tmp/dburl.env）")
 os.environ['DATABASE_URL'] = url
 os.environ['DATABASE_PUBLIC_URL'] = url
 os.environ.setdefault('PREDICTX_MODEL', 'cloud')
