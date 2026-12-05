@@ -45,10 +45,16 @@ ISSUES = []  # 異常/修復事件清單；空 = 健康
 TPE = ZoneInfo("Asia/Taipei")
 
 def a_stuck_and_backfill(conn):
-    """A. 已過開賽 ≥2 天仍非 FINAL 的 NBA 場次 → 自 ESPN 補抓＋上傳"""
+    """A. 已過開賽仍非 FINAL 的 NBA 場次 → 自 ESPN 補抓＋上傳
+
+    時間窗說明：DB match_date = 美東日期；美東 D 日全部場次於台北 D+1 上午結束。
+    cron 固定在台北 14:30 執行 → 此時「match_date < 台北今天」的場次必然已結束，
+    因此用 `< today` 即可涵蓋「今晨剛結束」的場次（原本 today-2 會多等一天，
+    2026-12-05 實證：12/4 兩場在 21:00 仍卡住，watchdog 要到隔天才會處理）。
+    """
     from ingest.nba import NBAIngester
     cur = conn.cursor(cursor_factory=__import__('psycopg2').extras.RealDictCursor)
-    cutoff = (datetime.now(TPE).date() - timedelta(days=2)).isoformat()
+    cutoff = datetime.now(TPE).date().isoformat()
     cur.execute("""SELECT DISTINCT g.match_date::text d, COUNT(*) n
                    FROM predictx.games g
                    JOIN predictx.teams th ON g.home_team_id=th.team_id
@@ -162,7 +168,7 @@ def main():
             fixed = a_stuck_and_backfill(conn) if not args.dry else 0
             if args.dry:
                 cur = conn.cursor(cursor_factory=RealDictCursor)
-                cutoff = (datetime.now(TPE).date() - timedelta(days=2)).isoformat()
+                cutoff = datetime.now(TPE).date().isoformat()
                 cur.execute("""SELECT COUNT(*) n FROM predictx.games g
                                JOIN predictx.teams th ON g.home_team_id=th.team_id
                                WHERE th.league='NBA'
