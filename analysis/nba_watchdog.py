@@ -44,6 +44,23 @@ ISSUES = []  # 異常/修復事件清單；空 = 健康
 
 TPE = ZoneInfo("Asia/Taipei")
 
+def _connect_with_retry(url, attempts=5, delay=10):
+    """DB 連線重試：cron 在 Mac 剛喚醒時常見 DNS 未就緒
+    （2026-12-06 14:39 實證：could not translate host name thomas.proxy.rlwy.net）
+    → 以 5 次 × 10s 覆蓋喚醒後 ~60s 的網路暖機期。"""
+    import psycopg2, time
+    from psycopg2.extras import RealDictCursor
+    last = None
+    for i in range(1, attempts + 1):
+        try:
+            return psycopg2.connect(url, cursor_factory=RealDictCursor, connect_timeout=15)
+        except Exception as e:
+            last = e
+            if i < attempts:
+                time.sleep(delay)
+    raise last or RuntimeError("DB connect failed without exception")
+
+
 def a_stuck_and_backfill(conn):
     """A. 已過開賽仍非 FINAL 的 NBA 場次 → 自 ESPN 補抓＋上傳
 
@@ -161,7 +178,7 @@ def main():
     from psycopg2.extras import RealDictCursor
     import io, contextlib, traceback as _tb
     buf = io.StringIO()
-    conn = psycopg2.connect(url, cursor_factory=RealDictCursor)
+    conn = _connect_with_retry(url)
     try:
         with contextlib.redirect_stdout(buf):
             print(f"=== nba_watchdog ===  {datetime.now(TPE).isoformat()}  dry={args.dry}")
