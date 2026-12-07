@@ -13,10 +13,15 @@ from typing import List, Dict, Any
 from datetime import datetime
 from .base import BaseIngester
 
+try:
+    from espn_api import espn_get
+except ImportError:  # 以 package 形式 import 時
+    from ..espn_api import espn_get
+
 LOGGER = logging.getLogger("ingest.wnba")
 
 # ESPN WNBA public scoreboard endpoint（無需 API key）
-ESPN_WNBA_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/scoreboard"
+ESPN_WNBA_SCOREBOARD = "https://site.web.api.espn.com/apis/site/v2/sports/basketball/wnba/scoreboard"
 
 
 class WNBAIngester(BaseIngester):
@@ -32,7 +37,7 @@ class WNBAIngester(BaseIngester):
         is_future = dt.date() > date.today()
         date_param = dt.strftime("%Y%m%d")
         url = f"{ESPN_WNBA_SCOREBOARD}?dates={date_param}"
-        resp = self.session.get(url, timeout=20)
+        resp = espn_get(url, session=self.session, timeout=20)
         if resp.status_code != 200:
             raise RuntimeError(f"ESPN WNBA HTTP {resp.status_code}")
 

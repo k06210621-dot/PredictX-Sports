@@ -19,6 +19,8 @@ import requests
 import logging
 from datetime import datetime
 
+from espn_api import espn_get
+
 _logger = logging.getLogger(__name__)
 
 MLB_API_BASE = "https://statsapi.mlb.com/api/v1"
@@ -121,7 +123,7 @@ def fetch_espn_injuries(league, home_team_name, away_team_name, match_date=None)
         return result
 
     try:
-        resp = requests.get(url, timeout=15)
+        resp = espn_get(url, timeout=15)
         resp.raise_for_status()
         data = resp.json()
     except Exception as e:

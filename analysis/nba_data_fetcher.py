@@ -13,6 +13,8 @@ import threading
 import requests
 from bs4 import BeautifulSoup
 
+from espn_api import espn_get
+
 # ======================================================================
 # 🆕 [2026-10-12] 模組級賽季快取 —— 修「批次分析把 BR 打到限流/封鎖」的根因
 #
@@ -56,8 +58,8 @@ def season_phase(date_str: str):
         return cached[1]
     try:
         ds = key.replace("-", "")
-        r = requests.get(
-            f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={ds}",
+        r = espn_get(
+            f"https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={ds}",
             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
             timeout=15,
         )
@@ -124,8 +126,8 @@ def clear_season_cache():
 # 快取：與 BR 同一套 6h TTL，整批最多 1 + 30 次請求（且為 API 非爬蟲，不易被封）
 # ======================================================================
 ESPN_STANDINGS_URL = "https://site.web.api.espn.com/apis/v2/sports/basketball/nba/standings"
-ESPN_TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams"
-ESPN_TEAM_STATS_URL = ("https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
+ESPN_TEAMS_URL = "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/teams"
+ESPN_TEAM_STATS_URL = ("https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba"
                        "/teams/{tid}/statistics")
 
 # DB 隊名 → ESPN 顯示名（多數相同，僅少數縮寫差異）
@@ -472,7 +474,7 @@ class NBADataFetcher:
         if cached is not None:
             return cached
         try:
-            r = self.session.get(ESPN_TEAMS_URL, timeout=25)
+            r = espn_get(ESPN_TEAMS_URL, session=self.session, timeout=25)
             r.raise_for_status()
             d = r.json()
             m = {t["team"]["displayName"]: t["team"]["id"]
@@ -497,7 +499,7 @@ class NBADataFetcher:
                 return 0.0
 
         try:
-            r = self.session.get(ESPN_STANDINGS_URL, params={"season": year}, timeout=25)
+            r = espn_get(ESPN_STANDINGS_URL, session=self.session, params={"season": year}, timeout=25)
             r.raise_for_status()
             d = r.json()
             for conf in d.get("children", []):
@@ -533,8 +535,8 @@ class NBADataFetcher:
         rates = {}
         for attempt in range(1, retries + 2):
             try:
-                r = self.session.get(ESPN_TEAM_STATS_URL.format(tid=tid),
-                                     params={"season": year}, timeout=25)
+                r = espn_get(ESPN_TEAM_STATS_URL.format(tid=tid),
+                             session=self.session, params={"season": year}, timeout=25)
                 r.raise_for_status()
                 cats = (r.json().get("results") or {}).get("stats", {}).get("categories", [])
                 s = {}

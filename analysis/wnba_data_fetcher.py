@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import re
 import requests
+from espn_api import espn_get
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
@@ -76,9 +77,9 @@ class WNBADataFetcher:
         if self._stats_cache is not None:
             return self._stats_cache
 
-        url = f"https://site.api.espn.com/apis/v2/sports/basketball/wnba/standings"
+        url = f"https://site.web.api.espn.com/apis/v2/sports/basketball/wnba/standings"
         try:
-            resp = self.session.get(url, params={"season": season}, timeout=20)
+            resp = espn_get(url, session=self.session, params={"season": season}, timeout=20)
             if resp.status_code != 200:
                 print(f"  ⚠ WNBA ESPN standings HTTP {resp.status_code}", flush=True)
                 return {}
@@ -202,12 +203,12 @@ class WNBADataFetcher:
         - team statistics 給 FG%、3P%、FT%、AST/TO、OREB、DREB、STL、BLK、eFG%、TS%
         - LLM 有了 TS% / eFG% 才能區分「打進攻戰的隊 vs 打防守戰的隊」
         """
-        base_url = "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams/{}/statistics"
+        base_url = "https://site.web.api.espn.com/apis/site/v2/sports/basketball/wnba/teams/{}/statistics"
         for team_name, espn_id in ESPN_TEAM_ID.items():
             if not espn_id or team_name not in stats_map:
                 continue
             try:
-                resp = self.session.get(base_url.format(espn_id), params={"season": season}, timeout=15)
+                resp = espn_get(base_url.format(espn_id), session=self.session, params={"season": season}, timeout=15)
                 if resp.status_code != 200:
                     continue
                 data = resp.json()
