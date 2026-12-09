@@ -5647,6 +5647,8 @@ JSON 數字欄位必須嚴格對應 summary/step4 的方向。
         _fb_home = [min(10, h) for h in home_vals]
         _fb_away = [min(10, a) for a in away_vals]
         fallback = {
+            # 明確標記純數據 fallback，供 watchdog/稽核避免把它當完整 AI 分析覆寫。
+            "analysis_mode": "computed_fallback",
             "home_win_probability": round(home_prob, 4),
             "away_win_probability": round(1 - home_prob, 4),
             "confidence": round(max(1.0, min(10.0, max(home_prob, 1 - home_prob) * 10)), 1),

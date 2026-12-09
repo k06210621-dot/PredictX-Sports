@@ -34,7 +34,10 @@ def _setup_env():
     if os.path.exists(env_path):
         for k, v in json.load(open(env_path)).items():
             os.environ.setdefault(k, v)
-    # 生產一致：與 Railway 同一模型
+    # 生產一致：與 Railway 同一模型；必須走雲端，不可落回 Mac 本機 Ollama。
+    # 2026-12-07/08 實證：缺 PREDICTX_MODEL=cloud → 預設 qwen3.5:9b →
+    # localhost:11434 404 → 整批寫入 computed fallback，信心多落在 4.3–7.0。
+    os.environ.setdefault('PREDICTX_MODEL', 'cloud')
     os.environ.setdefault('CLOUD_LLM_PROVIDER', 'ollama')
     os.environ.setdefault('CLOUD_LLM_MODEL', 'deepseek-v4.1-flash')
     return url
@@ -102,13 +105,18 @@ def a_stuck_and_backfill(conn):
                 break
     return fixed
 
-def a_settle(conn):
-    """補比分後立即本機結算（與 cron 同路徑，含 POSTPONED 標記）"""
+def a_settle():
+    """補比分後立即本機結算（與 cron 同路徑，含 POSTPONED 標記）。
+    使用全新連線：長時間 ingest/分析後，舊連線可能已被 DB server 關閉。"""
     from settlement_engine import SettlementEngine
-    s = SettlementEngine(conn)
-    n = s.settle_games()
-    print(f"A2. 結算: {n} 場")
-    return n
+    conn = _connect_with_retry(os.environ['DATABASE_URL'])
+    try:
+        s = SettlementEngine(conn)
+        n = s.settle_games()
+        print(f"A2. 結算: {n} 場")
+        return n
+    finally:
+        conn.close()
 
 def b_c_analysis_gap(conn, do_fix):
     """B. 未來場缺分析 + C. 降級分析 → 本機重跑（save_nopush）"""
@@ -119,7 +127,8 @@ def b_c_analysis_gap(conn, do_fix):
     # 未來場 = DB 美東日期 >= 昨日（= 台北今天即將顯示的場次起）
     cur.execute("""SELECT g.game_id::text gid, g.match_date::text d,
                           ta.abbreviation a, th.abbreviation h,
-                          ga.analysis_data->'features'->>'nba_advanced_missing' miss
+                          ga.analysis_data->'features'->>'nba_advanced_missing' miss,
+                          (ga.game_id IS NOT NULL AND ga.analysis_data->>'reasoning' IS NULL) AS fallback
                    FROM predictx.games g
                    LEFT JOIN predictx.game_analysis ga ON ga.game_id=g.game_id
                    JOIN predictx.teams th ON g.home_team_id=th.team_id
@@ -127,7 +136,9 @@ def b_c_analysis_gap(conn, do_fix):
                    WHERE th.league='NBA' AND UPPER(g.status)='SCHEDULED'
                      AND g.match_date >= %s
                      AND (ga.game_id IS NULL
-                          OR (ga.analysis_data->'features'->>'nba_advanced_missing')::text ILIKE 'true')
+                          OR (ga.analysis_data->'features'->>'nba_advanced_missing')::text ILIKE 'true'
+                          OR (ga.analysis_data->>'analysis_mode') = 'computed_fallback'
+                          OR (ga.game_id IS NOT NULL AND ga.analysis_data->>'reasoning' IS NULL))
                    ORDER BY g.match_date, ta.abbreviation""", (today_us,))
     rows = cur.fetchall()
     if not rows:
@@ -136,23 +147,41 @@ def b_c_analysis_gap(conn, do_fix):
     ISSUES.append(f"B/C. 需重跑: {len(rows)} 場")
     print(ISSUES[-1])
     for r in rows:
-        print(f"   {r['d']} {r['a']}@{r['h']} ({'缺分析' if not r['miss'] else '降級'})")
+        reason = '缺分析' if not r['miss'] and not r['fallback'] else ('純數據 fallback' if r['fallback'] else '降級')
+        print(f"   {r['d']} {r['a']}@{r['h']} ({reason})")
     if do_fix == 'dry':
         return len(rows)
 
-    # 執行重跑
+    # 執行重跑前先驗證雲端 LLM；若失敗，中止而不寫入低品質 fallback。
     from analysis_engine import AnalysisEngine
+    probe_conn = _connect_with_retry(os.environ['DATABASE_URL'])
+    probe_engine = AnalysisEngine(conn=probe_conn)
+    try:
+        probe = probe_engine.call_ollama('請只輸出 {"ok": true}')
+    finally:
+        probe_engine.close()
+    if not probe:
+        raise RuntimeError("雲端 LLM 預檢失敗；略過重跑，避免寫入 computed fallback")
+
     # 重用正式 save_nopush
     src = open(os.path.join(HERE, 'rerun_nba_upcoming.py')).read()
     ns = {'__name__': 'notmain'}
     exec(src.split("def main()")[0], ns)
-    engine = AnalysisEngine(conn=conn)
     ok = fail = 0
     for i, r in enumerate(rows, 1):
         print(f"   [{i}/{len(rows)}] {r['d']} {r['a']}@{r['h']}")
+        # 每場使用新 DB 連線：LLM 推理期間長閒置會被 server 關閉（12/9 實證）。
+        game_conn = None
+        engine = None
         try:
+            game_conn = _connect_with_retry(os.environ['DATABASE_URL'])
+            engine = AnalysisEngine(conn=game_conn)
             res = engine.analyze_game(r['gid'])
-            if res and ns['save_nopush'](conn, r['gid'], res):
+            if res and res.get('analysis_mode') == 'computed_fallback':
+                fail += 1
+                print("      ✗ LLM 失敗（computed fallback）→ 不覆寫原分析")
+                continue
+            if res and ns['save_nopush'](game_conn, r['gid'], res):
                 ok += 1
                 print(f"      ✓ {res.get('predicted_score')} conf={res.get('confidence')}")
             else:
@@ -161,10 +190,13 @@ def b_c_analysis_gap(conn, do_fix):
         except Exception as e:
             fail += 1
             print(f"      ✗ error: {e}")
-            try: conn.rollback()
+            try: game_conn.rollback()
             except Exception: pass
-    try: engine.close()
-    except Exception: pass
+        finally:
+            try:
+                if engine: engine.close()
+                elif game_conn: game_conn.close()
+            except Exception: pass
     print(f"B/C. 重跑完成: OK={ok} FAIL={fail}")
     return ok
 
@@ -195,7 +227,7 @@ def main():
                 n = row['n'] if row else 0
                 print(f"A. 卡住場次（dry）: {n}")
             elif fixed:
-                a_settle(conn)
+                a_settle()
             b_c_analysis_gap(conn, 'dry' if args.dry else 'fix')
             conn.close()
             print("=== nba_watchdog END ===")
